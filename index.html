@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#101429">
+<title>MONIA Poche</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icone.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icone-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="tete">
+  <div class="marque"><img src="icone.svg" alt="" width="28" height="28"><span>MONIA <b>Poche</b></span></div>
+  <button type="button" class="etat-envoi" id="etat-envoi" data-aller="pc" aria-label="Ce qui attend d’être envoyé au PC"></button>
+</header>
+<main id="contenu" tabindex="-1"></main>
+<button type="button" class="point-orange" id="point-orange" aria-label="Donner un point orange (améliorer MONIA Poche)"></button>
+<nav class="nav" id="nav" aria-label="Navigation"></nav>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="monia-poche.js"></script>
+</body>
+</html>
