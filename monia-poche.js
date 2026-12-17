@@ -6,8 +6,8 @@
   'use strict';
 
   F.APP = 'MONIA Poste de pilotage';
-  F.VERSION = '0.17.0';
-  F.VERSION_CODE = 26;          // à augmenter à chaque livraison
+  F.VERSION = '0.22.0';
+  F.VERSION_CODE = 31;          // à augmenter à chaque livraison
   F.SCHEMA = 1;                // version du schéma de données local
   F.BUILD_DATE = '2026-12-13';
 
@@ -182,6 +182,11 @@
   ];
   const liste = (v) => (T.LISTES.some((l) => l.id === v) ? v : 'a-faire');
   const couleur = (v) => (typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v) ? v.toUpperCase() : '');
+  const jour = (v) => {   // une vraie date AAAA-MM-JJ, sinon vide
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return '';
+    const d = new Date(v + 'T12:00:00');
+    return !isNaN(d) && d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') === v ? v : '';
+  };
   T.liste = (t) => liste(t && t.liste);
   T.nomListe = (id) => (T.LISTES.find((l) => l.id === liste(id)) || T.LISTES[0]).nom;
 
@@ -194,7 +199,9 @@
       urgence: niveau(opt.urgence), importance: niveau(opt.importance),
       fait: false, supprime: false, creeLe: le, majLe: le,
       origine: opt.origine === 'telephone' ? 'telephone' : opt.origine === 'ia' ? 'ia' : 'pc',
-      liste: liste(opt.liste), couleur: couleur(opt.couleur), gras: opt.gras === true, source: String(opt.source || '').slice(0, 160)
+      liste: liste(opt.liste), couleur: couleur(opt.couleur), gras: opt.gras === true, source: String(opt.source || '').slice(0, 160),
+      date: jour(opt.date),   // MONIA V0.20 : jour posé sur la frise (AAAA-MM-JJ), ou vide
+      garderSurPC: opt.garderSurPC === true   // MONIA V0.22 : ne part pas vers le téléphone (règle V3 : au cas par cas)
     };
   };
 
@@ -266,7 +273,8 @@
       id: t.id, texte, urgence: niveau(t.urgence), importance: niveau(t.importance),
       fait: t.fait === true, supprime: t.supprime === true, creeLe: d(t.creeLe), majLe: d(t.majLe),
       origine: ['pc', 'telephone', 'ia'].includes(t.origine) ? t.origine : 'pc',
-      liste: liste(t.liste), couleur: couleur(t.couleur), gras: t.gras === true, source: typeof t.source === 'string' ? t.source.slice(0, 160) : ''
+      liste: liste(t.liste), couleur: couleur(t.couleur), gras: t.gras === true, source: typeof t.source === 'string' ? t.source.slice(0, 160) : '',
+      date: jour(t.date), garderSurPC: t.garderSurPC === true
     };
   };
 })(globalThis.FORTOO = globalThis.FORTOO || {});
@@ -372,7 +380,9 @@
   X.paquetVersPoche = function (etat, version, maintenant) {
     return {
       format: X.VERS_POCHE, schemaVersion: X.SCHEMA, le: maintenant || U.maintenant(), versionMONIA: version || '',
-      taches: (etat.taches || []).map((t) => Object.assign({}, t)),
+      // MONIA V0.22 (règle V3) : une tâche « Garder sur le PC » ne part pas ; seule une pierre tombale sans texte
+      // l'efface du téléphone s'il l'avait déjà.
+      taches: (etat.taches || []).map((t) => (t.garderSurPC ? { id: t.id, texte: '', supprime: true, creeLe: t.creeLe, majLe: t.majLe, garderSurPC: true } : Object.assign({}, t))),
       recus: { vrac: (etat.vracPoche || []).map((v) => v.id), chantiers: (etat.chantiers || []).map((c) => c.id), points: (etat.retours || []).filter((r) => r.ecran === 'poche').map((r) => r.id) }
     };
   };
@@ -396,16 +406,18 @@
 /* ---- poche/app.js ---- */
 /* MONIA Poche — application du téléphone (V1, décembre 2026).
    Le téléphone capture, le PC réfléchit, le propriétaire décide.
-   - Tout reste dans le téléphone (stockage du navigateur), sans compte ni serveur : la page ne contacte rien d'autre que son propre site.
+   - Tout reste dans le téléphone (stockage du navigateur), sans compte : la page ne contacte que son propre site
+     et, une fois le téléphone relié (1.2), le relais Google de son propriétaire (règle V3 du 17/12/2026).
    - Pensées en vrac, tâches (urgence / importance), fiches chantier, points orange.
-   - Échanges avec MONIA sur le PC par fichier (Partage à proximité ou câble), jamais par Internet.
+   - Échanges avec MONIA sur le PC : synchro automatique par le relais et le Google Drive du propriétaire (1.2),
+     ou par fichier (Partage à proximité ou câble), sans Internet.
    Le cœur partagé (util.js, taches.js, poche.js) est le même que sur le PC. */
 (function (F) {
   'use strict';
   const U = F.util;
   const T = F.taches;
   const X = F.poche;
-  const VERSION = '1.1.0';   // 1.1 : listes Tâches, Achats, Ventes, À planifier (comme sur le PC)
+  const VERSION = '1.2.0';   // 1.1 : listes Tâches, Achats, Ventes, À planifier ; 1.2 : synchro automatique (relais Google), jour des tâches
   const CLE = 'monia-poche.etat';
   const CLE_BROUILLON = 'monia-poche.brouillon';
 
@@ -414,10 +426,93 @@
   let E = vide();
   try { E = Object.assign(vide(), JSON.parse(localStorage.getItem(CLE) || 'null') || {}); } catch (e) { E = vide(); }
   let persistant = false;
-  function sauver() {
+  function ecrire() {
     try { localStorage.setItem(CLE, JSON.stringify(E)); } catch (e) { toast('Mémoire du téléphone pleine : envoie tes notes au PC puis efface ce qui est rangé.'); }
     if (!persistant && navigator.storage && navigator.storage.persist) navigator.storage.persist().then((ok) => { persistant = ok; }).catch(() => {});
   }
+  // Chaque changement de l'utilisateur déclenche une synchro 4 secondes plus tard (si le téléphone est relié).
+  function sauver() { ecrire(); planifierEchange(); }
+
+  /* ---------- Synchro automatique (1.2, règle V3) ----------
+     Le relais Google (Apps Script dans le compte du propriétaire) range le paquet dans « Mon Drive › MONIA › poche »
+     et renvoie le fichier préparé par le PC. L'adresse et la clé arrivent par le QR code affiché par MONIA sur le PC ;
+     elles restent dans ce téléphone, jamais dans le code. */
+  const CLE_RELAIS = 'monia-poche.relais';
+  const RE_RELAIS = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,200}\/exec$/;
+  const RE_CLE_RELAIS = /^[a-f0-9]{64}$/;
+  let R = null;
+  try {
+    const r = JSON.parse(localStorage.getItem(CLE_RELAIS) || 'null');
+    if (r && RE_RELAIS.test(r.u) && RE_CLE_RELAIS.test(r.c) && /^[a-z0-9-]{4,40}$/.test(r.appareil)) R = Object.assign({ actif: true, journal: [], dernier: null, erreur: null, signature: '', pcLe: '' }, r);
+  } catch (e) { R = null; }
+  const ecrireRelais = () => { try { if (R) localStorage.setItem(CLE_RELAIS, JSON.stringify(R)); else localStorage.removeItem(CLE_RELAIS); } catch (e) { /* rien */ } };
+  let etatSync = R ? 'attente' : 'non-relie';
+  let enEchange = false;
+  let minuterieEchange = null;
+  function planifierEchange() {
+    if (!R || !R.actif) return;
+    clearTimeout(minuterieEchange);
+    minuterieEchange = setTimeout(() => echanger(false), 4000);
+  }
+  const MESSAGES_RELAIS = {
+    cle: 'clé refusée : relie à nouveau ce téléphone depuis MONIA sur le PC',
+    dossier: 'le relais ne trouve plus Mon Drive › MONIA › poche : relance « installer » dans le script',
+    occupe: 'relais occupé, nouvel essai dans un instant',
+    taille: 'envoi trop gros',
+    format: 'paquet refusé par le relais',
+    appareil: 'téléphone non reconnu par le relais'
+  };
+  const calme = () => !document.querySelector('.feuille-fond') && !(document.activeElement && document.activeElement.matches('input,textarea,select'));
+
+  async function echanger(manuel) {
+    if (!R || !R.actif || enEchange) return;
+    if (!navigator.onLine) { etatSync = 'hors-ligne'; majBadge(); if (manuel) toast('Pas de réseau : tout partira dès qu’il revient.'); return; }
+    enEchange = true; etatSync = 'en-cours'; majBadge();
+    const le = U.maintenant();
+    const enAttente = (x) => x.etat !== 'range';
+    const nouveaux = { vrac: E.vrac.filter((x) => x.etat === 'a-envoyer').length, chantiers: E.chantiers.filter((x) => x.etat === 'a-envoyer').length, points: E.points.filter((x) => x.etat === 'a-envoyer').length };
+    const paquet = X.paquetVersPC({ le, version: VERSION, vrac: E.vrac.filter(enAttente), chantiers: E.chantiers.filter(enAttente), points: E.points.filter(enAttente), taches: E.taches });
+    const sig = JSON.stringify([paquet.vrac, paquet.chantiers, paquet.points, paquet.taches]);
+    const avecPaquet = sig !== R.signature;
+    try {
+      const rep = await fetch(R.u, { method: 'POST', body: JSON.stringify({ cle: R.c, action: 'echanger', appareil: R.appareil, paquet: avecPaquet ? paquet : null }), redirect: 'follow', cache: 'no-store', credentials: 'omit' });
+      if (!rep.ok) throw new Error('le relais ne répond pas (' + rep.status + ')');
+      let j;
+      try { j = await rep.json(); } catch (e) { throw new Error('réponse illisible du relais'); }
+      if (!j || !j.ok) throw new Error(MESSAGES_RELAIS[j && j.erreur] || 'refus du relais');
+      const entree = { le: U.maintenant(), parti: null, recu: null };
+      if (avecPaquet && j.depose) {
+        const nt = E.taches.filter((t) => !E.derniereSortie || String(t.majLe) > String(E.derniereSortie)).length;
+        [E.vrac, E.chantiers, E.points].forEach((l) => l.forEach((x) => { if (x.etat === 'a-envoyer') x.etat = 'envoye'; }));
+        E.derniereSortie = le; R.signature = sig;
+        if (nouveaux.vrac + nouveaux.chantiers + nouveaux.points + nt) entree.parti = Object.assign({ taches: nt }, nouveaux);
+      }
+      if (j.pc && j.pcLe !== R.pcLe) {
+        let lu;
+        try { lu = X.lireVersPoche(JSON.parse(String(j.pc).replace(/^\uFEFF/, ''))); } catch (e) { lu = { ok: false }; }
+        if (lu.ok) {
+          const fu = T.fusionner(E.taches, lu.taches); E.taches = fu.taches;
+          let ranges = 0;
+          const marquer = (liste, ids) => liste.forEach((x) => { if (ids.includes(x.id) && x.etat !== 'range') { x.etat = 'range'; ranges++; } });
+          marquer(E.vrac, lu.recus.vrac); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points);
+          E.derniereEntree = U.maintenant(); R.pcLe = j.pcLe;
+          if (fu.ajoutees + fu.misesAJour + ranges) entree.recu = { taches: fu.ajoutees + fu.misesAJour, ranges };
+        }
+      }
+      R.dernier = U.maintenant(); R.erreur = null;
+      if (entree.parti || entree.recu) R.journal = [entree].concat(R.journal || []).slice(0, 20);
+      ecrire(); ecrireRelais();
+      etatSync = 'ok';
+      if (manuel) toast('Synchronisé ✓' + (entree.parti ? ' Parti : ' + resumeParti(entree.parti) + '.' : '') + (entree.recu ? ' Reçu : ' + entree.recu.taches + ' tâche(s) à jour.' : ''));
+    } catch (e) {
+      R.erreur = String(e && e.message ? e.message : 'erreur').slice(0, 160); ecrireRelais();
+      etatSync = 'erreur';
+      if (manuel) toast('Synchro impossible : ' + R.erreur + '. Tes notes restent ici.');
+    }
+    enEchange = false;
+    if (calme()) rendre(); else majBadge();
+  }
+  const resumeParti = (p) => [p.vrac ? p.vrac + ' pensée(s)' : '', p.chantiers ? p.chantiers + ' fiche(s) chantier' : '', p.points ? p.points + ' point(s) orange' : '', p.taches ? p.taches + ' tâche(s)' : ''].filter(Boolean).join(', ') || 'mises à jour';
   const aEnvoyer = () => E.vrac.filter((x) => x.etat === 'a-envoyer').length + E.chantiers.filter((x) => x.etat === 'a-envoyer').length + E.points.filter((x) => x.etat === 'a-envoyer').length +
     E.taches.filter((t) => !E.derniereSortie || String(t.majLe) > String(E.derniereSortie)).length;
 
@@ -457,12 +552,23 @@
 
   function rendre() {
     $('#nav').innerHTML = ECRANS.map(([id, ic, nom]) => '<button type="button" data-aller="' + id + '"' + (ecran === id ? ' aria-current="page"' : '') + '><span class="ic">' + ic + '</span><span>' + nom + '</span></button>').join('');
-    const n = aEnvoyer();
-    const b = $('#etat-envoi'); b.textContent = n ? '📤 ' + n + ' à envoyer' : '✓ à jour'; b.classList.toggle('attente', !!n);
+    majBadge();
     // Zone neuve à chaque affichage : les écouteurs ne s'accumulent pas (sinon un toucher compterait plusieurs fois).
     const ancienne = $('#contenu'); const z = ancienne.cloneNode(false); ancienne.replaceWith(z);
     z.innerHTML = VUES[ecran]();
     if (LIENS[ecran]) LIENS[ecran](z);
+  }
+  function majBadge() {
+    const n = aEnvoyer();
+    const b = $('#etat-envoi'); if (!b) return;
+    let t = n ? '📤 ' + n + ' à envoyer' : '✓ à jour';
+    if (R && R.actif) {
+      if (etatSync === 'en-cours') t = '🔄 synchro…';
+      else if (etatSync === 'hors-ligne') t = n ? '📴 ' + n + ' en attente de réseau' : '📴 hors ligne';
+      else if (etatSync === 'erreur') t = '⚠ synchro en panne';
+      else if (!n) t = '✓ synchronisé';
+    }
+    b.textContent = t; b.classList.toggle('attente', !!n || etatSync === 'erreur');
   }
   function aller(id) { ecran = id; try { history.replaceState(null, '', '#' + id); } catch (e) { /* rien */ } rendre(); scrollTo(0, 0); }
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-aller]'); if (b) aller(b.dataset.aller); });
@@ -489,7 +595,7 @@
       if (!t) { ta.focus(); toast('Écris ou dicte d’abord ta pensée.'); return; }
       E.vrac.push({ id: U.uid('vr'), texte: t.slice(0, 20000), le: U.maintenant(), etat: 'a-envoyer' });
       sauver(); try { localStorage.removeItem(CLE_BROUILLON); } catch (e) { /* rien */ }
-      toast('Gardé ✓ Il partira au PC au prochain envoi.'); rendre(); const n = $('#vrac'); if (n) n.focus();
+      toast(R && R.actif ? 'Gardé ✓ Il part tout seul vers le PC.' : 'Gardé ✓ Il partira au PC au prochain envoi.'); rendre(); const n = $('#vrac'); if (n) n.focus();
     });
     z.addEventListener('click', async (e) => {
       const m = e.target.closest('[data-modif-vrac]'); const s = e.target.closest('[data-suppr-vrac]');
@@ -592,7 +698,7 @@
     const nv = E.vrac.filter((x) => x.etat === 'a-envoyer').length; const nc = E.chantiers.filter((x) => x.etat === 'a-envoyer').length; const np = E.points.filter((x) => x.etat === 'a-envoyer').length;
     const nt = E.taches.filter((t) => !E.derniereSortie || String(t.majLe) > String(E.derniereSortie)).length;
     const ranges = E.vrac.filter((x) => x.etat === 'range').length + E.chantiers.filter((x) => x.etat === 'range').length + E.points.filter((x) => x.etat === 'range').length;
-    return '<section class="carte"><h1>Échanges avec le PC</h1><p class="sous">Sans Internet : par <b>Partage à proximité</b> (Quick Share) ou par câble.</p>' +
+    return carteSynchro() + '<section class="carte"><h1>' + (R ? 'À la main, par fichier' : 'Échanges avec le PC') + '</h1><p class="sous">' + (R ? 'Utile sans réseau ou si le relais est en panne. ' : '') + 'Sans Internet : par <b>Partage à proximité</b> (Quick Share) ou par câble.</p>' +
       '<p>À envoyer : <b>' + nv + '</b> pensée(s) en vrac, <b>' + nc + '</b> fiche(s) chantier, <b>' + np + '</b> point(s) orange, <b>' + nt + '</b> tâche(s) nouvelle(s) ou modifiée(s).</p>' +
       '<button type="button" class="btn primaire large" id="envoyer">📤 Envoyer au PC</button>' +
       '<p class="sous petit">Choisis « Partage à proximité » puis ton PC. Sur le PC, glisse le fichier reçu dans MONIA. Le fichier sert aussi de sauvegarde : tout y est.</p></section>' +
@@ -600,10 +706,24 @@
       '<label class="btn second large">📥 Ouvrir le fichier du PC<input type="file" id="recevoir" accept=".json,.txt,application/json,text/plain" hidden></label>' +
       (E.derniereEntree ? '<p class="sous petit">Dernier fichier du PC : ' + jour(E.derniereEntree) + ' à ' + heure(E.derniereEntree) + '.</p>' : '') + '</section>' +
       '<section class="carte"><h2>Ce téléphone</h2>' +
-      '<p class="sous">Tes notes restent dans ce téléphone, dans MONIA Poche. Personne d’autre n’y a accès ; elles ne vont sur le PC que par tes envois.</p>' +
+      '<p class="sous">Tes notes restent dans ce téléphone, dans MONIA Poche. Personne d’autre n’y a accès ; elles ne vont sur le PC que par la synchro (ton relais et ton Drive) ou par tes envois de fichier.</p>' +
       (ranges ? '<button type="button" class="btn second" id="effacer-ranges">Effacer ce qui est rangé sur le PC (' + ranges + ')</button>' : '') +
       '<p class="sous petit">MONIA Poche ' + VERSION + ' · Pour l’installer : menu ⋮ de Chrome › « Ajouter à l’écran d’accueil ». Pour dicter sans Internet : clavier Google › Paramètres › Saisie vocale › hors connexion › Français.</p></section>';
   };
+  function carteSynchro() {
+    if (!R) return '<section class="carte"><h1>Synchro automatique</h1><p class="sous">Pas encore reliée. Sur le PC : MONIA › Mon téléphone › « Relier un téléphone », puis vise le QR code avec l’appareil photo de ce téléphone. Ensuite, tes notes partent toutes seules dès qu’il y a du réseau, et tes tâches reviennent.</p></section>';
+    const j = (R.journal || []).slice(0, 8);
+    const etat = !R.actif ? 'Coupée : rien ne part tout seul.' : etatSync === 'erreur' ? '⚠ En panne : ' + R.erreur + '.' : etatSync === 'hors-ligne' ? '📴 Pas de réseau : tout partira dès qu’il revient.' : R.dernier ? '✓ Dernier échange : ' + jour(R.dernier) + ' à ' + heure(R.dernier) + '.' : 'Premier échange dans un instant.';
+    return '<section class="carte"><h1>Synchro automatique</h1>' +
+      '<p class="sous">Par ton relais Google et ton Drive (Mon Drive › MONIA › poche), vers MONIA sur le PC. Rien d’autre.</p>' +
+      '<p><b>' + esc(etat) + '</b></p>' +
+      '<div class="rang"><button type="button" class="btn primaire" id="synchro-maintenant"' + (R.actif ? '' : ' disabled') + '>🔄 Synchroniser maintenant</button>' +
+      (R.actif ? '<button type="button" class="btn second" id="synchro-couper">Couper</button>' : '<button type="button" class="btn primaire" id="synchro-reactiver">Réactiver</button>') + '</div>' +
+      '<h2>Ce qui est passé</h2>' + (j.length ? '<div class="liste">' + j.map((x) => '<div class="element"><div class="ligne-meta"><span>' + jour(x.le) + ' · ' + heure(x.le) + '</span></div><p class="texte">' +
+        (x.parti ? '📤 Parti : ' + esc(resumeParti(x.parti)) : '') + (x.parti && x.recu ? '<br>' : '') + (x.recu ? '📥 Reçu : ' + x.recu.taches + ' tâche(s) à jour, ' + x.recu.ranges + ' élément(s) rangé(s) sur le PC' : '') + '</p></div>').join('') + '</div>' : '<p class="sous">Rien n’est encore passé.</p>') +
+      '<p class="sous petit"><button type="button" class="btn texte" id="synchro-delier">Délier ce téléphone</button> (oublie la clé ; tes notes restent ici).</p></section>';
+  }
+
   async function envoyer() {
     const le = U.maintenant();
     const enAttente = (x) => x.etat !== 'range';
@@ -626,6 +746,14 @@
     E.derniereSortie = le; sauver(); rendre();
   }
   LIENS.pc = (z) => {
+    const sm = $('#synchro-maintenant', z); if (sm) sm.addEventListener('click', () => echanger(true));
+    const sc = $('#synchro-couper', z); if (sc) sc.addEventListener('click', () => { R.actif = false; ecrireRelais(); rendre(); toast('Synchro coupée : rien ne part tout seul.'); });
+    const sr = $('#synchro-reactiver', z); if (sr) sr.addEventListener('click', () => { R.actif = true; ecrireRelais(); rendre(); echanger(true); });
+    const sd = $('#synchro-delier', z);
+    if (sd) sd.addEventListener('click', async () => {
+      if (!(await confirmer('Délier ce téléphone ? Il oublie la clé du relais. Tes notes restent ici ; pour relier à nouveau, scanne le QR code du PC.', 'Délier'))) return;
+      R = null; ecrireRelais(); etatSync = 'non-relie'; rendre(); toast('Téléphone délié.');
+    });
     $('#envoyer', z).addEventListener('click', envoyer);
     $('#recevoir', z).addEventListener('change', async (e) => {
       const f = e.target.files[0]; if (!f) return;
@@ -665,5 +793,42 @@
 
   /* ---------- Hors ligne ---------- */
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+  /* ---------- Relier ce téléphone (lien du QR code affiché par MONIA sur le PC) ---------- */
+  function lireLienRelier(h) {
+    const m = /^#relier=([A-Za-z0-9_-]{20,2000})$/.exec(h || '');
+    if (!m) return null;
+    try {
+      const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      const o = JSON.parse(atob(b64 + '==='.slice((b64.length + 3) % 4)));
+      if (!o || o.v !== 1 || !RE_RELAIS.test(o.u) || !RE_CLE_RELAIS.test(o.c)) return null;
+      return { u: o.u, c: o.c };
+    } catch (e) { return null; }
+  }
+  const lienRelier = /^#relier=/.test(location.hash) ? lireLienRelier(location.hash) : null;
+  if (/^#relier=/.test(location.hash)) {
+    // La clé quitte tout de suite la barre d'adresse et l'historique.
+    try { history.replaceState(null, '', location.pathname + location.search + '#pc'); } catch (e) { /* rien */ }
+    ecran = 'pc';
+  }
   rendre();
+  if (lienRelier) {
+    const fe = feuille('Relier ce téléphone ?', '<p>Ce téléphone enverra tout seul tes notes (pensées en vrac, tâches, fiches chantier, points orange) vers MONIA sur ton PC, par ton relais Google et ton Drive, dès qu’il a du réseau. Tes tâches reviendront du PC.</p>' +
+      '<p class="sous">La clé reste dans ce téléphone. Tu peux couper ou délier à tout moment (écran PC).</p>' +
+      '<div class="rang"><button type="button" class="btn second" data-non>Annuler</button><button type="button" class="btn primaire" data-oui>Relier</button></div>');
+    fe.corps.querySelector('[data-non]').addEventListener('click', () => { fe.fermer(); toast('Rien n’a changé.'); });
+    fe.corps.querySelector('[data-oui]').addEventListener('click', () => {
+      const ancien = R;
+      const hasard = (crypto.getRandomValues ? Array.from(crypto.getRandomValues(new Uint8Array(6)), (x) => x.toString(16).padStart(2, '0')).join('') : Math.random().toString(16).slice(2, 14));
+      R = { u: lienRelier.u, c: lienRelier.c, appareil: (ancien && ancien.appareil) || ('tel-' + hasard), actif: true, journal: (ancien && ancien.journal) || [], dernier: null, erreur: null, signature: '', pcLe: '' };
+      ecrireRelais(); fe.fermer(); rendre(); toast('Téléphone relié ✓ Première synchro…');
+      echanger(true);
+    });
+  }
+
+  /* ---------- Quand synchroniser ---------- */
+  setTimeout(() => echanger(false), 1500);
+  window.addEventListener('online', () => echanger(false));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) echanger(false); });
+  setInterval(() => { if (!document.hidden) echanger(false); }, 2 * 60 * 1000);
 })(globalThis.FORTOO);

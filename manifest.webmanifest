@@ -7,7 +7,7 @@
   "display": "standalone",
   "background_color": "#0d1124",
   "theme_color": "#101429",
-  "description": "Le téléphone capture, le PC réfléchit : pensées en vrac, tâches, fiches chantier. Les données restent dans le téléphone.",
+  "description": "Le téléphone capture, le PC réfléchit : pensées en vrac, tâches, fiches chantier. Synchro par ton propre Google Drive, ou par fichier.",
   "icons": [
     {
       "src": "icone-192.png",
