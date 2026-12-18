@@ -6,8 +6,8 @@
   'use strict';
 
   F.APP = 'MONIA Poste de pilotage';
-  F.VERSION = '0.22.0';
-  F.VERSION_CODE = 31;          // à augmenter à chaque livraison
+  F.VERSION = '0.28.0';
+  F.VERSION_CODE = 38;          // à augmenter à chaque livraison
   F.SCHEMA = 1;                // version du schéma de données local
   F.BUILD_DATE = '2026-12-13';
 
@@ -417,7 +417,7 @@
   const U = F.util;
   const T = F.taches;
   const X = F.poche;
-  const VERSION = '1.2.0';   // 1.1 : listes Tâches, Achats, Ventes, À planifier ; 1.2 : synchro automatique (relais Google), jour des tâches
+  const VERSION = '1.2.1';   // 1.2.1 : Kitchen à côté (…/cuisine/), hors du cache de MONIA Poche ; 1.1 : listes Tâches, Achats, Ventes, À planifier ; 1.2 : synchro automatique (relais Google), jour des tâches
   const CLE = 'monia-poche.etat';
   const CLE_BROUILLON = 'monia-poche.brouillon';
 
