@@ -6,8 +6,8 @@
   'use strict';
 
   F.APP = 'MONIA Poste de pilotage';
-  F.VERSION = '0.28.0';
-  F.VERSION_CODE = 38;          // à augmenter à chaque livraison
+  F.VERSION = '0.28.1';
+  F.VERSION_CODE = 39;          // à augmenter à chaque livraison
   F.SCHEMA = 1;                // version du schéma de données local
   F.BUILD_DATE = '2026-12-13';
 
