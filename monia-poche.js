@@ -6,8 +6,8 @@
   'use strict';
 
   F.APP = 'MONIA Poste de pilotage';
-  F.VERSION = '0.28.1';
-  F.VERSION_CODE = 39;          // à augmenter à chaque livraison
+  F.VERSION = '0.29.3';
+  F.VERSION_CODE = 43;          // à augmenter à chaque livraison
   F.SCHEMA = 1;                // version du schéma de données local
   F.BUILD_DATE = '2026-12-13';
 
@@ -320,7 +320,8 @@
       format: X.VERS_PC, schemaVersion: X.SCHEMA, le: o.le || U.maintenant(), versionPoche: o.version || '',
       vrac: (o.vrac || []).map((v) => ({ id: v.id, texte: v.texte, le: v.le })),
       chantiers: (o.chantiers || []).map((c) => Object.assign({}, c)),
-      points: (o.points || []).map((p) => ({ id: p.id, note: p.note, texte: p.texte, ecran: p.ecran, le: p.le })),
+      // 1.3 (V0.29.3) : les points orange complets (urgence, importance, type, capture…), comme dans MONIA.
+      points: (o.points || []).map((p) => { const x = { id: p.id, note: p.note, texte: p.texte, ecran: p.ecran, le: p.le }; ['point', 'titre', 'attendu', 'categorie', 'urgence', 'importance', 'contexte'].forEach((k) => { if (p[k] !== undefined && p[k] !== null) x[k] = p[k]; }); if (p.capture && p.capture.image) x.capture = { image: p.capture.image, largeur: p.capture.largeur, hauteur: p.capture.hauteur, masques: p.capture.masques || 0 }; return x; }),
       taches: (o.taches || []).map((t) => Object.assign({}, t))
     };
   };
@@ -330,8 +331,21 @@
     const vrac = (Array.isArray(obj.vrac) ? obj.vrac : []).filter((v) => v && RE_ID.test(v.id || '') && date(v.le) && String(v.texte || '').trim())
       .map((v) => ({ id: v.id, texte: txt(v.texte, 20000).trim(), le: v.le }));
     const chantiers = (Array.isArray(obj.chantiers) ? obj.chantiers : []).map(X.validerChantier).filter(Boolean);
-    const points = (Array.isArray(obj.points) ? obj.points : []).filter((p) => p && RE_ID.test(p.id || '') && date(p.le) && String(p.texte || '').trim())
-      .map((p) => ({ id: p.id, note: Number.isInteger(p.note) && p.note >= 0 && p.note <= 10 ? p.note : null, texte: txt(p.texte, 5000).trim(), ecran: txt(p.ecran, 60) || 'poche', le: p.le }));
+    const n010 = (v) => (Number.isInteger(v) && v >= 0 && v <= 10 ? v : null);
+    const CATS = ['bug', 'ergonomie', 'suggestion', 'manquante', 'comprehension', 'erreur-ia', 'performance', 'pepite'];
+    const points = (Array.isArray(obj.points) ? obj.points : []).filter((p) => p && RE_ID.test(p.id || '') && date(p.le) && (String(p.texte || '').trim() || String(p.attendu || '').trim() || n010(p.note) !== null || n010(p.urgence) !== null || n010(p.importance) !== null))
+      .map((p) => {
+        const x = { id: p.id, note: n010(p.note), texte: txt(p.texte, 5000).trim(), ecran: txt(p.ecran, 60) || 'poche', le: p.le,
+          point: /^poche\.[a-z0-9-]{1,30}(\.[a-z0-9-]{1,30})?$/.test(p.point || '') ? p.point : '', titre: txt(p.titre, 120), attendu: txt(p.attendu, 4000).trim(),
+          categorie: CATS.includes(p.categorie) ? p.categorie : 'suggestion', urgence: n010(p.urgence), importance: n010(p.importance),
+          contexte: p.contexte && typeof p.contexte === 'object' && !Array.isArray(p.contexte) ? Object.fromEntries(Object.entries(p.contexte).slice(0, 12).map(([k, v]) => [txt(k, 30), txt(v, 80)])) : null, capture: null };
+        const c = p.capture;
+        if (c && typeof c.image === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(c.image) && c.image.length <= 1500000) {
+          const n = (v) => (Number.isFinite(v) && v > 0 && v < 5000 ? Math.round(v) : null);
+          x.capture = { image: c.image, largeur: n(c.largeur), hauteur: n(c.hauteur), masques: Number.isInteger(c.masques) && c.masques >= 0 ? c.masques : 0, methode: 'dom-svg-canvas' };
+        }
+        return x;
+      });
     const taches = (Array.isArray(obj.taches) ? obj.taches : []).map(F.taches.valider).filter(Boolean);
     return { ok: true, le: date(obj.le) || U.maintenant(), vrac, chantiers, points, taches };
   };
@@ -365,8 +379,10 @@
     });
     lu.points.forEach((p) => {
       if (etat.retours.some((r) => r.id === p.id)) return;
-      const r = F.retours.creer({ pointId: 'poche.' + (p.ecran || 'telephone'), pointNom: 'MONIA Poche — ' + (p.ecran || 'téléphone'), ecran: 'poche', observe: p.texte, satisfaction: p.note });
-      r.id = p.id; r.le = p.le; r.application = 'MONIA Poche'; r.contexteTechnique = { appareil: 'téléphone (MONIA Poche)' };
+      const r = F.retours.creer({ pointId: p.point || 'poche.' + (p.ecran || 'telephone'), pointNom: 'MONIA Poche — ' + (p.titre ? p.titre + ' · ' : '') + 'écran « ' + ({ vrac: 'Vrac', taches: 'Tâches', chantier: 'Chantier', pc: 'PC' }[p.ecran] || p.ecran || 'téléphone') + ' »', ecran: 'poche', fonctionnalite: 'MONIA Poche',
+        observe: p.texte, attendu: p.attendu || '', satisfaction: p.note, urgence: p.urgence, importance: p.importance, categorie: p.categorie || 'suggestion',
+        capture: p.capture || null, joindreCapture: !!p.capture });
+      r.id = p.id; r.le = p.le; r.application = 'MONIA Poche'; r.contexteTechnique = Object.assign({ appareil: 'téléphone (MONIA Poche)' }, p.contexte || {});
       r.historique = [{ le, statut: 'nouveau', note: 'Venu de MONIA Poche (téléphone).', par: 'utilisateur' }];
       etat.retours.push(r);
       bilan.points++;
@@ -417,7 +433,7 @@
   const U = F.util;
   const T = F.taches;
   const X = F.poche;
-  const VERSION = '1.2.1';   // 1.2.1 : Kitchen à côté (…/cuisine/), hors du cache de MONIA Poche ; 1.1 : listes Tâches, Achats, Ventes, À planifier ; 1.2 : synchro automatique (relais Google), jour des tâches
+  const VERSION = '1.3.0';   // 1.3.0 : points orange comme dans MONIA (capture, masque, note, urgence, importance, partout) ; 1.2.1 : Kitchen à côté (…/cuisine/), hors du cache de MONIA Poche ; 1.1 : listes Tâches, Achats, Ventes, À planifier ; 1.2 : synchro automatique (relais Google), jour des tâches
   const CLE = 'monia-poche.etat';
   const CLE_BROUILLON = 'monia-poche.brouillon';
 
@@ -471,7 +487,7 @@
     const le = U.maintenant();
     const enAttente = (x) => x.etat !== 'range';
     const nouveaux = { vrac: E.vrac.filter((x) => x.etat === 'a-envoyer').length, chantiers: E.chantiers.filter((x) => x.etat === 'a-envoyer').length, points: E.points.filter((x) => x.etat === 'a-envoyer').length };
-    const paquet = X.paquetVersPC({ le, version: VERSION, vrac: E.vrac.filter(enAttente), chantiers: E.chantiers.filter(enAttente), points: E.points.filter(enAttente), taches: E.taches });
+    const paquet = X.paquetVersPC({ le, version: VERSION, vrac: E.vrac.filter(enAttente), chantiers: E.chantiers.filter(enAttente), points: pointsAEnvoyer(), taches: E.taches });
     const sig = JSON.stringify([paquet.vrac, paquet.chantiers, paquet.points, paquet.taches]);
     const avecPaquet = sig !== R.signature;
     try {
@@ -494,7 +510,7 @@
           const fu = T.fusionner(E.taches, lu.taches); E.taches = fu.taches;
           let ranges = 0;
           const marquer = (liste, ids) => liste.forEach((x) => { if (ids.includes(x.id) && x.etat !== 'range') { x.etat = 'range'; ranges++; } });
-          marquer(E.vrac, lu.recus.vrac); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points);
+          marquer(E.vrac, lu.recus.vrac); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points); allegerPoints();
           E.derniereEntree = U.maintenant(); R.pcLe = j.pcLe;
           if (fu.ajoutees + fu.misesAJour + ranges) entree.recu = { taches: fu.ajoutees + fu.misesAJour, ranges };
         }
@@ -727,7 +743,7 @@
   async function envoyer() {
     const le = U.maintenant();
     const enAttente = (x) => x.etat !== 'range';
-    const paquet = X.paquetVersPC({ le, version: VERSION, vrac: E.vrac.filter(enAttente), chantiers: E.chantiers.filter(enAttente), points: E.points.filter(enAttente), taches: E.taches });
+    const paquet = X.paquetVersPC({ le, version: VERSION, vrac: E.vrac.filter(enAttente), chantiers: E.chantiers.filter(enAttente), points: pointsAEnvoyer(), taches: E.taches });
     const nom = X.nomFichier('pc', le, '.txt');
     const fichier = new File([JSON.stringify(paquet)], nom, { type: 'text/plain' });
     let partage = false;
@@ -763,7 +779,7 @@
       const fu = T.fusionner(E.taches, lu.taches); E.taches = fu.taches;
       let ranges = 0;
       const marquer = (liste, ids) => liste.forEach((x) => { if (ids.includes(x.id) && x.etat !== 'range') { x.etat = 'range'; ranges++; } });
-      marquer(E.vrac, lu.recus.vrac); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points);
+      marquer(E.vrac, lu.recus.vrac); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points); allegerPoints();
       E.derniereEntree = U.maintenant(); sauver(); rendre();
       toast('Reçu du PC ✓ ' + (fu.ajoutees + fu.misesAJour) + ' tâche(s) mise(s) à jour, ' + ranges + ' élément(s) bien rangé(s) sur le PC.');
     });
@@ -775,20 +791,16 @@
     });
   };
 
-  /* ---------- Point orange (améliorer MONIA Poche) ---------- */
-  $('#point-orange').addEventListener('click', () => {
-    let note = null;
-    const fe = feuille('Point orange', '<p class="sous">Ce qui te plaît ou pas ici (écran « ' + esc(ECRANS.find(([id]) => id === ecran)[2]) + ' »), et ton idée. Il partira au PC avec le prochain envoi.</p>' +
-      '<div class="notes" role="group" aria-label="Note de 0 à 10">' + Array.from({ length: 11 }, (_, i) => '<button type="button" data-note="' + i + '">' + i + '</button>').join('') + '</div>' +
-      '<textarea class="grand" rows="5" data-t placeholder="Ton idée d’amélioration…"></textarea><button type="button" class="btn primaire large" data-ok>Garder</button>');
-    fe.corps.querySelector('.notes').addEventListener('click', (e) => { const b = e.target.closest('[data-note]'); if (!b) return; note = Number(b.dataset.note); fe.corps.querySelectorAll('[data-note]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); });
-    fe.corps.querySelector('[data-ok]').addEventListener('click', () => {
-      const t = fe.corps.querySelector('[data-t]').value.trim();
-      if (!t) { toast('Écris ton idée.'); return; }
-      E.points.push({ id: U.uid('rt'), note, texte: t.slice(0, 5000), ecran, le: U.maintenant(), etat: 'a-envoyer' });
-      sauver(); fe.fermer(); rendre(); toast('Point orange gardé ✓ Merci !');
-    });
-  });
+  /* ---------- Point orange (améliorer MONIA Poche) ----------
+     1.3 (MONIA V0.29.3) : comme dans MONIA et Kitchen (capture, masque, note, urgence, importance…) : voir poche/points.js. */
+  F.pocheApp = { etat: () => E, sauver, feuille, toast, esc, ecran: () => ecran, nomEcran: () => (ECRANS.find(([id]) => id === ecran) || [, , ecran])[2], rendre };
+  // Les points à envoyer, captures comprises, sans dépasser ≈ 1,2 Mo par envoi (le reste part au suivant).
+  function pointsAEnvoyer () {
+    let taille = 0
+    return E.points.filter((x) => x.etat !== 'range').filter((x) => { const n = x.capture && x.capture.image ? x.capture.image.length : 0; if (taille && taille + n > 1200000) return false; taille += n; return true })
+  }
+  // Une fois rangés sur le PC, les points ne gardent plus leur image sur le téléphone (place).
+  function allegerPoints () { E.points.forEach((x) => { if (x.etat === 'range' && x.capture && x.capture.image) x.capture = { largeur: x.capture.largeur, hauteur: x.capture.hauteur, masques: x.capture.masques || 0, envoyee: true } }) }
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { const f = document.querySelector('.feuille-fond'); if (f) f.remove(); } });
 
   /* ---------- Hors ligne ---------- */
@@ -831,4 +843,243 @@
   window.addEventListener('online', () => echanger(false));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) echanger(false); });
   setInterval(() => { if (!document.hidden) echanger(false); }, 2 * 60 * 1000);
+})(globalThis.FORTOO);
+
+/* ---- poche/points.js ---- */
+/* MONIA Poche 1.3 (MONIA V0.29.3) — les points orange comme dans MONIA et Kitchen (demande du propriétaire du 19/12).
+   - Capture de l'écran prise sur le téléphone AVANT la fenêtre : tes pensées, tâches, fiches et champs de saisie sont
+     masqués (blocs) ; jointe par défaut (règle V3) ; « Masquer une zone » au doigt ; « Supprimer l'image ».
+   - Note de 0 à 10, idée, urgence et importance (0 à 10 en couleurs), type, ce que j'attendais, contexte technique.
+   - Le point part au PC avec le prochain envoi (capture comprise), et arrive dans le Centre des points orange.
+   - « 🟠 Points orange partout » : un petit point dans le coin de chaque bouton, le temps d'une séance d'idées.
+   Rien ne part vers une IA. */
+(function (F) {
+  'use strict';
+  const A = F.pocheApp;
+  const U = F.util;
+  if (!A) return;
+  const $ = (s, r) => (r || document).querySelector(s);
+  const BLOC = '█';
+  const CLE_PARTOUT = 'monia-poche.points-partout';
+  const LIBELLES = {
+    urgence: { titre: 'Urgence de la correction', reperes: ['0 · quand tu veux', '5 · ces jours-ci', '10 · tout de suite'] },
+    importance: { titre: 'Importance de l’amélioration', reperes: ['0 · négligeable', '5 · utile', '10 · prioritaire'] }
+  };
+  const CATEGORIES = [['bug', 'Un bug'], ['ergonomie', 'Une amélioration ergonomique'], ['suggestion', 'Une suggestion'], ['manquante', 'Une fonctionnalité manquante'], ['comprehension', 'Un problème de compréhension'], ['erreur-ia', 'Une erreur de l’IA ou du classement'], ['performance', 'Un problème de performance'], ['pepite', 'Un élément à conserver']];
+  let dernierBouton = null;
+  document.addEventListener('pointerdown', (e) => { const b = e.target.closest && e.target.closest('button'); if (b) dernierBouton = b; }, true);
+
+  /* ---------- Capture de l'écran, sur le téléphone ---------- */
+  function regles(liste) {
+    let t = '';
+    for (const r of liste) {
+      if (r.selectorText) t += r.selectorText.split(',').map((x) => x.trim().replace(/^:root/, '.pcapture').replace(/^html/, '.pcapture').replace(/^body/, '.pcorps')).join(',') + '{' + r.style.cssText + '}\n';
+      else if (r.cssRules && r.conditionText) t += '@media ' + r.conditionText + '{' + regles(r.cssRules) + '}\n';
+    }
+    return t;
+  }
+  function css() { let t = ''; for (const f of Array.from(document.styleSheets)) { try { t += regles(f.cssRules); } catch (e) { /* ignorée */ } } return t; }
+  function masquer(racine) {
+    const m = document.createTreeWalker(racine, NodeFilter.SHOW_TEXT); const l = [];
+    while (m.nextNode()) l.push(m.currentNode);
+    l.forEach((n) => { n.nodeValue = n.nodeValue.replace(/\S/g, BLOC); });
+  }
+  async function capturer(cible) {
+    try {
+      const W = innerWidth; const H = innerHeight;
+      const marque = cible && cible.closest && cible.closest('.element, .rang, .carte, label');
+      if (marque) marque.classList.add('cible-signalee');
+      const clone = document.body.cloneNode(true);
+      if (marque) marque.classList.remove('cible-signalee');
+      clone.querySelectorAll('.feuille-fond, #toast, script, iframe, video, audio, canvas').forEach((x) => x.remove());
+      // Tes contenus : pensées, tâches, fiches (masqués à la source, comme dans MONIA).
+      clone.querySelectorAll('[data-sensible], .liste, .t-texte, .texte').forEach(masquer);
+      clone.querySelectorAll('input,textarea,select').forEach((c) => {
+        if (c.type === 'checkbox' || c.type === 'radio') return;
+        if (c.type === 'file') { c.remove(); return; }
+        const v = c.value || '';
+        c.setAttribute('value', v ? BLOC.repeat(Math.min(12, v.length)) : '');
+        if (c.tagName === 'TEXTAREA') c.textContent = v ? BLOC.repeat(Math.min(24, v.length)) : '';
+      });
+      clone.querySelectorAll('img').forEach((i) => { if (!/^data:image\//.test(i.getAttribute('src') || '')) i.removeAttribute('src'); });
+      const corps = document.createElement('div');
+      corps.className = 'pcorps';
+      while (clone.firstChild) corps.appendChild(clone.firstChild);
+      const html = new XMLSerializer().serializeToString(corps);
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '"><foreignObject x="0" y="0" width="100%" height="100%">' +
+        '<div xmlns="http://www.w3.org/1999/xhtml" class="pcapture" style="width:' + W + 'px;height:' + H + 'px;overflow:hidden;position:relative;background:#0d1124;color:#eef0fa;font-family:system-ui,sans-serif">' +
+        '<style>' + css().replace(/&/g, '&amp;').replace(/</g, '&lt;') + '.cible-signalee{outline:3px solid #F08A3C;outline-offset:3px;border-radius:12px}.pcorps .tete,.pcorps .nav,.pcorps .point-orange{position:absolute}</style>' +
+        '<div style="transform:translateY(-' + scrollY + 'px)">' + html + '</div></div></foreignObject></svg>';
+      const img = new Image();
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      await img.decode();
+      const e = Math.min(1.6, 720 / W); const c = document.createElement('canvas');
+      c.width = Math.round(W * e); c.height = Math.round(H * e);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0d1124'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      return { image: c.toDataURL('image/jpeg', 0.72), largeur: c.width, hauteur: c.height, masques: 0, methode: 'dom-svg-canvas' };
+    } catch (e) {
+      return { image: null, raison: 'La capture n’a pas pu être faite sur ce téléphone.' };
+    }
+  }
+
+  /* ---------- Masquer une zone à la main ---------- */
+  function editeurMasques(capture, zone, fini) {
+    const img = new Image();
+    img.src = capture.image;
+    img.decode().then(() => {
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth; c.height = img.naturalHeight; c.className = 'pt-masquage';
+      c.setAttribute('aria-label', 'Glisse le doigt pour masquer une zone');
+      const ctx = c.getContext('2d'); const rects = [];
+      const dessiner = (tmp) => { ctx.drawImage(img, 0, 0); ctx.fillStyle = '#111'; rects.concat(tmp ? [tmp] : []).forEach((r) => ctx.fillRect(r.x, r.y, r.w, r.h)); };
+      let d = null;
+      const pos = (ev) => { const b = c.getBoundingClientRect(); return { x: (ev.clientX - b.left) * c.width / b.width, y: (ev.clientY - b.top) * c.height / b.height }; };
+      const rect = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) });
+      c.addEventListener('pointerdown', (ev) => { d = pos(ev); c.setPointerCapture(ev.pointerId); ev.preventDefault(); });
+      c.addEventListener('pointermove', (ev) => { if (d) dessiner(rect(d, pos(ev))); });
+      c.addEventListener('pointerup', (ev) => { if (!d) return; const r = rect(d, pos(ev)); d = null; if (r.w > 4 && r.h > 4) rects.push(r); dessiner(); });
+      dessiner();
+      zone.innerHTML = '<p class="sous">Glisse le doigt sur ce qu’il faut cacher.</p>';
+      zone.appendChild(c);
+      const barre = document.createElement('div');
+      barre.className = 'rang';
+      barre.innerHTML = '<button type="button" class="btn second" data-pt-annuler>Annuler le dernier masque</button><button type="button" class="btn primaire" data-pt-fini>Terminer le masquage</button>';
+      zone.appendChild(barre);
+      barre.querySelector('[data-pt-annuler]').addEventListener('click', () => { rects.pop(); dessiner(); });
+      barre.querySelector('[data-pt-fini]').addEventListener('click', () => { capture.image = c.toDataURL('image/jpeg', 0.72); capture.masques = (capture.masques || 0) + rects.length; fini(); });
+    });
+  }
+
+  /* ---------- Le formulaire (comme dans MONIA) ---------- */
+  function continuum(cle) {
+    const L = LIBELLES[cle];
+    let b = '';
+    for (let i = 0; i <= 10; i++) b += '<button type="button" class="pt-n pt-c' + i + '" role="radio" aria-checked="false" aria-label="' + i + ' sur 10" data-pt-n="' + i + '">' + i + '</button>';
+    return '<div class="pt-continuum" data-pt-continuum="' + cle + '" data-valeur=""><div class="pt-titre">' + L.titre + ' <output>Non renseignée</output></div>' +
+      '<div class="pt-graduation" role="radiogroup" aria-label="' + L.titre + ', de 0 à 10">' + b + '</div>' +
+      '<div class="pt-reperes"><span>' + L.reperes[0] + '</span><span>' + L.reperes[1] + '</span><span>' + L.reperes[2] + '</span></div>' +
+      '<button type="button" class="pt-sans" aria-pressed="true">Je ne réponds pas</button></div>';
+  }
+  function fixer(el, v) {
+    el.dataset.valeur = v === null ? '' : String(v);
+    el.querySelector('output').textContent = v === null ? 'Non renseignée' : v + '/10';
+    el.querySelectorAll('.pt-n').forEach((b) => { const n = Number(b.dataset.ptN); b.setAttribute('aria-checked', String(n === v)); b.classList.toggle('pt-avant', v !== null && n <= v); });
+    el.querySelector('.pt-sans').setAttribute('aria-pressed', String(v === null));
+  }
+  const lire = (racine, cle) => { const el = racine.querySelector('[data-pt-continuum="' + cle + '"]'); return el && el.dataset.valeur !== '' ? Number(el.dataset.valeur) : null; };
+  function contexte() {
+    const ua = navigator.userAgent;
+    return { application: 'MONIA Poche', version: '1.3.0', ecran: A.nomEcran(), fenetre: innerWidth + '×' + innerHeight, navigateur: /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Chrome/.test(ua) ? 'Chrome' : /Firefox/.test(ua) ? 'Firefox' : /Safari/.test(ua) ? 'Safari' : 'autre', systeme: /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : 'autre', installee: matchMedia('(display-mode: standalone)').matches ? 'oui' : 'non' };
+  }
+
+  async function ouvrir(pointId, titre) {
+    const cible = dernierBouton;
+    const capture = await capturer(cible);
+    const ecran = A.nomEcran(); const ctx = contexte(); const esc = A.esc;
+    const nom = String(titre || '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Tout l’écran';
+    const fe = A.feuille('Améliorer MONIA Poche',
+      '<p class="pt-ou"><span class="sous">Où ?</span> <b>' + esc(nom) + '</b> <span class="sous">· écran « ' + esc(ecran) + ' »</span></p>' +
+      '<div class="pt-champ"><span>Ta note pour cet endroit, de 0 à 10</span><div class="notes" role="group" aria-label="Note de 0 à 10">' + Array.from({ length: 11 }, (_, i) => '<button type="button" data-pt-note="' + i + '">' + i + '</button>').join('') + '</div>' +
+      '<div class="pt-reperes"><span>0 : pas du tout</span><span>10 : parfait</span></div></div>' +
+      '<label class="pt-champ"><span>Ton idée pour l’améliorer</span><textarea class="grand" rows="4" data-pt-idee placeholder="Ex. : le bouton est trop petit, je le voudrais deux fois plus grand."></textarea></label>' +
+      '<p class="sous petit">Pour dicter : le micro 🎤 du clavier.</p>' +
+      continuum('urgence') + continuum('importance') +
+      '<details class="pt-capture"><summary>Capture de l’écran : <span data-pt-resume></span></summary><div data-pt-zone></div></details>' +
+      '<details class="pt-plus"><summary>Plus de détails (facultatif)</summary>' +
+        '<div class="pt-champ"><span>Type de retour</span><div class="pt-choix">' + CATEGORIES.map(([id, n]) => '<button type="button" data-pt-cat="' + id + '">' + esc(n) + '</button>').join('') + '</div></div>' +
+        '<label class="pt-champ"><span>Ce que j’attendais</span><textarea rows="3" data-pt-attendu placeholder="Ex. : un bouton deux fois plus grand."></textarea></label>' +
+        '<details><summary>Contexte technique joint</summary><pre class="pt-code">' + esc(Object.entries(ctx).map(([k, v]) => k + ' : ' + v).join('\n')) + '</pre>' +
+        '<label class="pt-case"><input type="checkbox" data-pt-ctx checked> Joindre ces informations techniques (aucun contenu personnel)</label></details>' +
+      '</details>' +
+      '<div class="rang"><button type="button" class="btn second" data-pt-partout>' + (partout() ? '🟠 Points partout : Terminer' : '🟠 Points orange partout') + '</button><button type="button" class="btn primaire" data-pt-envoyer>✓ Envoyer</button></div>' +
+      '<p class="sous petit">Il part au PC avec le prochain envoi, capture comprise si la case est cochée, et arrive dans ton Centre des points orange.</p>');
+    const c = fe.corps;
+    const zone = c.querySelector('[data-pt-zone]'); const resume = c.querySelector('[data-pt-resume]');
+    const joint = () => !!(capture && capture.image && c.querySelector('[data-pt-joindre]') && c.querySelector('[data-pt-joindre]').checked);
+    const resumer = () => { resume.textContent = capture && capture.image ? (joint() ? 'jointe' : 'non jointe') : 'aucune'; };
+    const rendreCapture = () => {
+      if (!capture || !capture.image) { zone.innerHTML = '<p class="sous">' + esc((capture && capture.raison) || 'Aucune capture.') + ' Le formulaire fonctionne sans image.</p>'; resumer(); return; }
+      zone.innerHTML = '<img class="pt-apercu" alt="Aperçu de la capture, tes contenus masqués" src="' + capture.image + '">' +
+        '<label class="pt-case"><input type="checkbox" data-pt-joindre checked><span><b>Joindre cette capture</b><br><span class="sous petit">Cochée par défaut (règle V3). Tes pensées, tâches et fiches sont masquées (blocs). Décoche pour un écran sensible.</span></span></label>' +
+        '<div class="rang"><button type="button" class="btn second" data-pt-masquer>Masquer une zone</button><button type="button" class="btn second" data-pt-supprimer>Supprimer l’image</button></div>' +
+        (capture.masques ? '<p class="sous petit">' + capture.masques + ' zone(s) masquée(s) à la main.</p>' : '');
+      zone.querySelector('[data-pt-masquer]').addEventListener('click', () => editeurMasques(capture, zone, rendreCapture));
+      zone.querySelector('[data-pt-supprimer]').addEventListener('click', () => { capture.image = null; capture.raison = 'Image supprimée.'; rendreCapture(); });
+      zone.querySelector('[data-pt-joindre]').addEventListener('change', resumer);
+      resumer();
+    };
+    rendreCapture();
+    let note = null; let categorie = null;
+    c.querySelectorAll('[data-pt-note]').forEach((b) => b.addEventListener('click', () => { note = Number(b.dataset.ptNote); c.querySelectorAll('[data-pt-note]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); }));
+    c.querySelectorAll('[data-pt-cat]').forEach((b) => b.addEventListener('click', () => { categorie = b.dataset.ptCat; c.querySelectorAll('[data-pt-cat]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); }));
+    c.querySelectorAll('.pt-continuum').forEach((el) => {
+      el.querySelectorAll('.pt-n').forEach((b) => b.addEventListener('click', () => fixer(el, Number(b.dataset.ptN))));
+      el.querySelector('.pt-sans').addEventListener('click', () => fixer(el, null));
+    });
+    c.querySelector('[data-pt-partout]').addEventListener('click', () => { fe.fermer(); basculerPartout(!partout()); });
+    c.querySelector('[data-pt-envoyer]').addEventListener('click', () => {
+      const texte = c.querySelector('[data-pt-idee]').value.trim().slice(0, 5000);
+      const attendu = c.querySelector('[data-pt-attendu]').value.trim().slice(0, 4000);
+      const urgence = lire(c, 'urgence'); const importance = lire(c, 'importance');
+      if (!texte && !attendu && note === null && urgence === null && importance === null && !categorie) { A.toast('Donne au moins une note ou écris ton idée.'); return; }
+      const p = { id: U.uid('rt'), point: pointId || 'poche.' + A.ecran() + '.ecran', titre: nom, note, texte, attendu, categorie: categorie || 'suggestion', urgence, importance, ecran: A.ecran(), le: U.maintenant(), etat: 'a-envoyer', contexte: c.querySelector('[data-pt-ctx]').checked ? ctx : null };
+      if (joint()) p.capture = { image: capture.image, largeur: capture.largeur, hauteur: capture.hauteur, masques: capture.masques || 0, methode: 'dom-svg-canvas' };
+      A.etat().points.push(p);
+      A.sauver(); fe.fermer(); A.rendre();
+      merci(p);
+    });
+  }
+  function merci(p) {
+    const fe = A.feuille('Merci !', '<div class="pt-merci"><svg viewBox="0 0 120 120" aria-hidden="true" width="96" height="96"><circle cx="60" cy="60" r="54" fill="#E3C58A"/><circle cx="60" cy="60" r="54" fill="none" stroke="#B88E46" stroke-width="4"/><circle cx="42" cy="50" r="6" fill="#171D3C"/><circle cx="78" cy="50" r="6" fill="#171D3C"/><circle cx="32" cy="70" r="7" fill="#F08A4B" opacity=".55"/><circle cx="88" cy="70" r="7" fill="#F08A4B" opacity=".55"/><path d="M38 72 Q60 96 82 72" fill="none" stroke="#171D3C" stroke-width="6" stroke-linecap="round"/></svg>' +
+      '<p><b>Ton idée est bien gardée.</b></p><p class="sous">Elle part au PC avec le prochain envoi' + (p.note !== null ? ', avec ta note de ' + p.note + '/10' : '') + ', et arrive dans ton Centre des points orange.</p>' +
+      '<div class="rang"><button type="button" class="btn primaire" data-ok>Fermer</button></div></div>');
+    fe.corps.querySelector('[data-ok]').addEventListener('click', fe.fermer);
+  }
+
+  /* ---------- « 🟠 Points orange partout » ---------- */
+  const partout = () => { try { return localStorage.getItem(CLE_PARTOUT) === 'oui'; } catch (e) { return false; } };
+  function basculerPartout(v) {
+    try { localStorage.setItem(CLE_PARTOUT, v ? 'oui' : 'non'); } catch (e) { /* rien */ }
+    A.rendre(); decorer();
+    A.toast(v ? '🟠 Un petit point dans le coin de chaque bouton : touche-le pour donner ton idée.' : 'Points orange partout : terminé.');
+  }
+  const slug = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'bouton';
+  function decorer() {
+    const actif = partout();
+    document.documentElement.classList.toggle('points-partout', actif);
+    let bandeau = $('#bandeau-points');
+    if (actif && !bandeau) {
+      bandeau = document.createElement('div');
+      bandeau.id = 'bandeau-points'; bandeau.className = 'pt-bandeau';
+      bandeau.innerHTML = '<span>🟠 Demandes d’amélioration : touche un <b>●</b> à côté de ce que tu veux changer.</span><button type="button" data-pt-fin>Terminer</button>';
+      document.body.insertBefore(bandeau, $('#contenu'));
+      bandeau.querySelector('[data-pt-fin]').addEventListener('click', () => basculerPartout(false));
+    }
+    if (!actif) { if (bandeau) bandeau.remove(); document.querySelectorAll('.pt-mini').forEach((x) => x.remove()); document.querySelectorAll('.pt-porte').forEach((x) => x.classList.remove('pt-porte')); return; }
+    for (const b of document.querySelectorAll('#contenu button, #nav button, .tete button')) {
+      if (b.classList.contains('point-orange') || b.classList.contains('fermer') || b.querySelector('.pt-mini') || b.closest('.feuille-fond')) continue;
+      const nom = (b.getAttribute('aria-label') || b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      const mini = document.createElement('span');
+      mini.className = 'pt-mini'; mini.setAttribute('role', 'button'); mini.tabIndex = 0; mini.textContent = '●';
+      mini.dataset.ptCible = 'poche.' + A.ecran() + '.' + slug(nom); mini.dataset.ptNom = nom;
+      mini.setAttribute('aria-label', 'Améliorer « ' + nom + ' »');
+      b.classList.add('pt-porte'); b.appendChild(mini);
+    }
+  }
+  document.addEventListener('click', (e) => {
+    const m = e.target.closest && e.target.closest('.pt-mini');
+    if (!m) return;
+    e.preventDefault(); e.stopPropagation();
+    dernierBouton = m.parentElement || m;
+    ouvrir(m.dataset.ptCible, 'Bouton « ' + m.dataset.ptNom + ' »');
+  }, true);
+  let attente = 0;
+  new MutationObserver(() => { if (!partout()) return; clearTimeout(attente); attente = setTimeout(decorer, 30); }).observe(document.body, { childList: true, subtree: true });
+
+  /* ---------- Le gros point orange flottant ---------- */
+  $('#point-orange').addEventListener('click', () => ouvrir(null, ''));
+  setTimeout(decorer, 300);
+  F.pochePoints = { ouvrir, capturer, decorer, basculerPartout, partout };
 })(globalThis.FORTOO);
