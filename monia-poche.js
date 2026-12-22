@@ -6,8 +6,8 @@
   'use strict';
 
   F.APP = 'MONIA Poste de pilotage';
-  F.VERSION = '0.37.0';
-  F.VERSION_CODE = 56;          // à augmenter à chaque livraison
+  F.VERSION = '0.38.0';
+  F.VERSION_CODE = 57;          // à augmenter à chaque livraison
   F.SCHEMA = 1;                // version du schéma de données local
   F.BUILD_DATE = '2026-12-13';
 
@@ -222,6 +222,17 @@
       T.score(b) - T.score(a) ||
       POIDS[niveau(b.importance)] - POIDS[niveau(a.importance)] ||
       String(a.creeLe).localeCompare(String(b.creeLe)));
+  };
+  /* V0.38 : les 4 cases (matrice d'Eisenhower) : urgent = urgence haute, important = importance haute (même règle que le repère). */
+  T.QUADRANTS = [
+    ['tout-de-suite', '🔥', 'Urgent et important', 'Tout de suite'],
+    ['planifier', '📅', 'Important, pas urgent', 'À planifier'],
+    ['expedier', '⚡', 'Urgent, pas important', 'À déléguer ou expédier'],
+    ['temps', '🌿', 'Ni urgent ni important', 'Quand tu as le temps']
+  ];
+  T.caseDe = function (t) {
+    const u = niveau(t.urgence) === 'haute'; const i = niveau(t.importance) === 'haute';
+    return u && i ? 'tout-de-suite' : i ? 'planifier' : u ? 'expedier' : 'temps';
   };
   /* Repère simple (matrice d'Eisenhower). */
   T.quadrant = function (t) {
