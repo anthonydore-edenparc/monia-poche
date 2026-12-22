@@ -6,8 +6,8 @@
   'use strict';
 
   F.APP = 'MONIA Poste de pilotage';
-  F.VERSION = '0.29.3';
-  F.VERSION_CODE = 43;          // à augmenter à chaque livraison
+  F.VERSION = '0.37.0';
+  F.VERSION_CODE = 56;          // à augmenter à chaque livraison
   F.SCHEMA = 1;                // version du schéma de données local
   F.BUILD_DATE = '2026-12-13';
 
@@ -201,6 +201,7 @@
       origine: opt.origine === 'telephone' ? 'telephone' : opt.origine === 'ia' ? 'ia' : 'pc',
       liste: liste(opt.liste), couleur: couleur(opt.couleur), gras: opt.gras === true, source: String(opt.source || '').slice(0, 160),
       date: jour(opt.date),   // MONIA V0.20 : jour posé sur la frise (AAAA-MM-JJ), ou vide
+      echeance: jour(opt.echeance),   // MONIA V0.37 : à faire avant (AAAA-MM-JJ), ou vide
       garderSurPC: opt.garderSurPC === true   // MONIA V0.22 : ne part pas vers le téléphone (règle V3 : au cas par cas)
     };
   };
@@ -274,8 +275,21 @@
       fait: t.fait === true, supprime: t.supprime === true, creeLe: d(t.creeLe), majLe: d(t.majLe),
       origine: ['pc', 'telephone', 'ia'].includes(t.origine) ? t.origine : 'pc',
       liste: liste(t.liste), couleur: couleur(t.couleur), gras: t.gras === true, source: typeof t.source === 'string' ? t.source.slice(0, 160) : '',
-      date: jour(t.date), garderSurPC: t.garderSurPC === true
+      date: jour(t.date), echeance: jour(t.echeance), garderSurPC: t.garderSurPC === true
     };
+  };
+
+  /* MONIA V0.37 (point orange du 22/12 : « une deadline, et un endroit où voir mes listes selon les deadlines, avec des
+     niveaux d'alerte ») : niveau d'alerte d'une tâche selon son échéance. retard · aujourdhui · bientot (3 jours) ·
+     semaine (7 jours) · plus-tard · '' (pas d'échéance, ou faite). */
+  T.ALERTES = [['retard', 'En retard', '🔴'], ['aujourdhui', 'Aujourd’hui', '🟠'], ['bientot', 'Dans 3 jours', '🟡'], ['semaine', 'Cette semaine', '🟢'], ['plus-tard', 'Plus tard', '⚪']];
+  T.alerte = function (t, ref) {
+    if (!t || t.fait || t.supprime || !t.echeance) return '';
+    const r = ref instanceof Date ? ref : new Date();
+    const auj = new Date(r.getFullYear(), r.getMonth(), r.getDate());
+    const [a, m, j] = t.echeance.split('-').map(Number);
+    const n = Math.round((new Date(a, m - 1, j) - auj) / 864e5);
+    return n < 0 ? 'retard' : n === 0 ? 'aujourdhui' : n <= 3 ? 'bientot' : n <= 7 ? 'semaine' : 'plus-tard';
   };
 })(globalThis.FORTOO = globalThis.FORTOO || {});
 

@@ -1,5 +1,5 @@
-/* MONIA Poche 1.3.0 — 052827659abb */
-const CACHE = 'monia-poche-052827659abb';
+/* MONIA Poche 1.3.0 — 5fb1cebf2226 */
+const CACHE = 'monia-poche-5fb1cebf2226';
 const FICHIERS = ['./', './index.html', './monia-poche.js', './style.css', './manifest.webmanifest', './icone.svg', './icone-192.png', './icone-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FICHIERS)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((l) => Promise.all(l.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
