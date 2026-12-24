@@ -6,8 +6,8 @@
   'use strict';
 
   F.APP = 'MONIA Poste de pilotage';
-  F.VERSION = '0.39.0';
-  F.VERSION_CODE = 58;          // à augmenter à chaque livraison
+  F.VERSION = '0.40.0';
+  F.VERSION_CODE = 59;          // à augmenter à chaque livraison
   F.SCHEMA = 1;                // version du schéma de données local
   F.BUILD_DATE = '2026-12-13';
 
@@ -222,6 +222,17 @@
       T.score(b) - T.score(a) ||
       POIDS[niveau(b.importance)] - POIDS[niveau(a.importance)] ||
       String(a.creeLe).localeCompare(String(b.creeLe)));
+  };
+  /* V0.40 (point orange du 24/12 : « la date des tâches renseignée automatiquement, depuis MONIA PC et MONIA Poche ») :
+     chaque tâche garde la date où elle a été notée (creeLe, mise toute seule) ; ce texte la montre : « notée le 24 déc. à 15 h 20 ». */
+  const MOIS_C = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+  T.noteeLe = function (t, ref) {
+    const d = new Date(t && t.creeLe);
+    if (!t || !t.creeLe || isNaN(d)) return '';
+    const r = ref instanceof Date ? ref : new Date();
+    const memeJour = d.toDateString() === r.toDateString();
+    const h = d.getHours() + ' h ' + String(d.getMinutes()).padStart(2, '0');
+    return 'notée ' + (memeJour ? 'aujourd’hui' : 'le ' + d.getDate() + ' ' + MOIS_C[d.getMonth()] + (d.getFullYear() !== r.getFullYear() ? ' ' + d.getFullYear() : '')) + ' à ' + h;
   };
   /* V0.38 : les 4 cases (matrice d'Eisenhower) : urgent = urgence haute, important = importance haute (même règle que le repère). */
   T.QUADRANTS = [
@@ -686,7 +697,7 @@
       '<button class="btn primaire large" type="submit">Ajouter</button></form></section>' +
       '<section class="carte"><div class="onglets" role="tablist"><button type="button" role="tab" aria-pressed="' + (S.voirTaches === 'a-faire') + '" data-voir="a-faire">À faire (' + aFaire.length + ')</button><button type="button" role="tab" aria-pressed="' + (S.voirTaches === 'faites') + '" data-voir="faites">Faites (' + faites.length + ')</button></div>' +
       (liste.length ? '<div class="liste">' + liste.map((t) => '<div class="tache' + (t.fait ? ' faite' : '') + '"><button type="button" class="case" data-faite="' + esc(t.id) + '" aria-label="' + (t.fait ? 'Remettre à faire' : 'Marquer comme faite') + '">' + (t.fait ? '✓' : '') + '</button>' +
-        '<div class="t-corps"><div class="t-texte' + (t.gras ? ' gras' : '') + '">' + (t.couleur ? '<span class="pastille" style="background:' + esc(t.couleur) + '"></span>' : '') + esc(t.texte) + '</div><div class="t-niveaux">' + niv(t, 'urgence') + niv(t, 'importance') + '</div><div class="sous petit">' + esc(T.quadrant(t)) + '</div></div>' +
+        '<div class="t-corps"><div class="t-texte' + (t.gras ? ' gras' : '') + '">' + (t.couleur ? '<span class="pastille" style="background:' + esc(t.couleur) + '"></span>' : '') + esc(t.texte) + '</div><div class="t-niveaux">' + niv(t, 'urgence') + niv(t, 'importance') + '</div><div class="sous petit">' + esc(T.quadrant(t)) + (T.noteeLe ? ' · 📝 ' + esc(T.noteeLe(t)) : '') + '</div></div>' +   // V0.40 : la date où elle a été notée
         '<button type="button" class="suppr" data-suppr-tache="' + esc(t.id) + '" aria-label="Supprimer">✕</button></div>').join('') + '</div>'
         : '<p class="sous">' + (S.voirTaches === 'faites' ? 'Rien de fait dans cette liste.' : 'Rien à faire dans cette liste.') + '</p>') + '</section>';
   };
