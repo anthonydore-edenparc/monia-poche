@@ -6,8 +6,8 @@
   'use strict';
 
   F.APP = 'MONIA Poste de pilotage';
-  F.VERSION = '0.38.0';
-  F.VERSION_CODE = 57;          // à augmenter à chaque livraison
+  F.VERSION = '0.39.0';
+  F.VERSION_CODE = 58;          // à augmenter à chaque livraison
   F.SCHEMA = 1;                // version du schéma de données local
   F.BUILD_DATE = '2026-12-13';
 
@@ -343,7 +343,7 @@
   X.paquetVersPC = function (o) {
     return {
       format: X.VERS_PC, schemaVersion: X.SCHEMA, le: o.le || U.maintenant(), versionPoche: o.version || '',
-      vrac: (o.vrac || []).map((v) => ({ id: v.id, texte: v.texte, le: v.le })),
+      vrac: (o.vrac || []).map((v) => (v.modifieLe ? { id: v.id, texte: v.texte, le: v.le, modifieLe: v.modifieLe } : { id: v.id, texte: v.texte, le: v.le })),   // V0.39 : modifieLe = pensée corrigée sur le téléphone
       chantiers: (o.chantiers || []).map((c) => Object.assign({}, c)),
       // 1.3 (V0.29.3) : les points orange complets (urgence, importance, type, capture…), comme dans MONIA.
       points: (o.points || []).map((p) => { const x = { id: p.id, note: p.note, texte: p.texte, ecran: p.ecran, le: p.le }; ['point', 'titre', 'attendu', 'categorie', 'urgence', 'importance', 'contexte'].forEach((k) => { if (p[k] !== undefined && p[k] !== null) x[k] = p[k]; }); if (p.capture && p.capture.image) x.capture = { image: p.capture.image, largeur: p.capture.largeur, hauteur: p.capture.hauteur, masques: p.capture.masques || 0 }; return x; }),
@@ -354,7 +354,7 @@
     if (!obj || obj.format !== X.VERS_PC) return { ok: false, erreur: 'Ce fichier ne vient pas de MONIA Poche.' };
     if (obj.schemaVersion > X.SCHEMA) return { ok: false, erreur: 'Fichier créé par une version plus récente de MONIA Poche : mets MONIA à jour sur le PC.' };
     const vrac = (Array.isArray(obj.vrac) ? obj.vrac : []).filter((v) => v && RE_ID.test(v.id || '') && date(v.le) && String(v.texte || '').trim())
-      .map((v) => ({ id: v.id, texte: txt(v.texte, 20000).trim(), le: v.le }));
+      .map((v) => ({ id: v.id, texte: txt(v.texte, 20000).trim(), le: v.le, modifieLe: date(v.modifieLe) || '' }));
     const chantiers = (Array.isArray(obj.chantiers) ? obj.chantiers : []).map(X.validerChantier).filter(Boolean);
     const n010 = (v) => (Number.isInteger(v) && v >= 0 && v <= 10 ? v : null);
     const CATS = ['bug', 'ergonomie', 'suggestion', 'manquante', 'comprehension', 'erreur-ia', 'performance', 'pepite'];
@@ -381,6 +381,20 @@
     const bilan = { vrac: 0, chantiers: 0, points: 0, tachesAjoutees: 0, tachesMisesAJour: 0, conversationId: null };
     etat.vracPoche = etat.vracPoche || []; etat.chantiers = etat.chantiers || []; etat.taches = etat.taches || [];
     // Pensées en vrac : une conversation « Pensées en vrac du téléphone » par jour d'arrivée, pour les retrouver dans Ma mémoire.
+    // V0.39 (point orange du 24/12 : « modifier mes enregistrements ») : une pensée corrigée sur le téléphone met à jour celle du PC.
+    // Le texte d'origine reste dans Ma mémoire (« corrections » du message), comme une correction faite au clavier.
+    bilan.vracModifies = 0;
+    lu.vrac.forEach((v) => {
+      const x = etat.vracPoche.find((y) => y.id === v.id);
+      if (!x || !v.modifieLe || (x.modifieLe && x.modifieLe >= v.modifieLe)) return;
+      if (x.texte !== v.texte) {
+        x.texte = v.texte;
+        const m = (etat.messages || []).find((y) => y.id === x.messageId);
+        if (m) { m.corrections = Array.isArray(m.corrections) ? m.corrections : []; m.corrections.push({ texte: v.texte, le: v.modifieLe }); }
+        bilan.vracModifies++;
+      }
+      x.modifieLe = v.modifieLe;
+    });
     const nouveaux = lu.vrac.filter((v) => !etat.vracPoche.some((x) => x.id === v.id));
     if (nouveaux.length) {
       const jour = le.slice(0, 10);
@@ -424,7 +438,8 @@
       // MONIA V0.22 (règle V3) : une tâche « Garder sur le PC » ne part pas ; seule une pierre tombale sans texte
       // l'efface du téléphone s'il l'avait déjà.
       taches: (etat.taches || []).map((t) => (t.garderSurPC ? { id: t.id, texte: '', supprime: true, creeLe: t.creeLe, majLe: t.majLe, garderSurPC: true } : Object.assign({}, t))),
-      recus: { vrac: (etat.vracPoche || []).map((v) => v.id), chantiers: (etat.chantiers || []).map((c) => c.id), points: (etat.retours || []).filter((r) => r.ecran === 'poche').map((r) => r.id) }
+      recus: { vrac: (etat.vracPoche || []).map((v) => v.id), chantiers: (etat.chantiers || []).map((c) => c.id), points: (etat.retours || []).filter((r) => r.ecran === 'poche').map((r) => r.id),
+        vracModifs: Object.fromEntries((etat.vracPoche || []).filter((v) => v.modifieLe).map((v) => [v.id, v.modifieLe])) }   // V0.39
     };
   };
   X.lireVersPoche = function (obj) {
@@ -432,7 +447,9 @@
     if (obj.schemaVersion > X.SCHEMA) return { ok: false, erreur: 'Fichier créé par une version plus récente de MONIA : mets MONIA Poche à jour.' };
     const ids = (l) => (Array.isArray(l) ? l.filter((x) => typeof x === 'string' && RE_ID.test(x)) : []);
     const r = obj.recus || {};
-    return { ok: true, le: date(obj.le) || U.maintenant(), taches: (Array.isArray(obj.taches) ? obj.taches : []).map(F.taches.valider).filter(Boolean), recus: { vrac: ids(r.vrac), chantiers: ids(r.chantiers), points: ids(r.points) } };
+    const modifs = {};
+    if (r.vracModifs && typeof r.vracModifs === 'object' && !Array.isArray(r.vracModifs)) Object.entries(r.vracModifs).slice(0, 5000).forEach(([k, v]) => { if (RE_ID.test(k) && date(v)) modifs[k] = v; });
+    return { ok: true, le: date(obj.le) || U.maintenant(), taches: (Array.isArray(obj.taches) ? obj.taches : []).map(F.taches.valider).filter(Boolean), recus: { vrac: ids(r.vrac), chantiers: ids(r.chantiers), points: ids(r.points), vracModifs: modifs } };
   };
 
   /* Nom de fichier sûr. */
@@ -534,8 +551,8 @@
         if (lu.ok) {
           const fu = T.fusionner(E.taches, lu.taches); E.taches = fu.taches;
           let ranges = 0;
-          const marquer = (liste, ids) => liste.forEach((x) => { if (ids.includes(x.id) && x.etat !== 'range') { x.etat = 'range'; ranges++; } });
-          marquer(E.vrac, lu.recus.vrac); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points); allegerPoints();
+          const marquer = (liste, ids, modifs) => liste.forEach((x) => { if (ids.includes(x.id) && x.etat !== 'range' && (!x.modifieLe || !modifs || modifs[x.id] === x.modifieLe)) { x.etat = 'range'; ranges++; } });   // V0.39 : une pensée corrigée n'est « rangée » que quand le PC a sa correction
+          marquer(E.vrac, lu.recus.vrac, lu.recus.vracModifs || {}); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points); allegerPoints();
           E.derniereEntree = U.maintenant(); R.pcLe = j.pcLe;
           if (fu.ajoutees + fu.misesAJour + ranges) entree.recu = { taches: fu.ajoutees + fu.misesAJour, ranges };
         }
@@ -626,7 +643,8 @@
       '<button type="button" class="btn primaire large" id="garder-vrac">Garder</button></section>' +
       (recents.length ? '<section class="carte"><h2>Déjà gardé</h2><div class="liste">' + recents.map((v) =>
         '<div class="element" data-vrac="' + esc(v.id) + '"><div class="ligne-meta"><span>' + jour(v.le) + ' · ' + heure(v.le) + '</span>' + badgeEtat(v) + '</div><p class="texte">' + esc(v.texte) + '</p>' +
-        (v.etat === 'a-envoyer' ? '<div class="rang"><button type="button" class="btn texte" data-modif-vrac="' + esc(v.id) + '">Modifier</button><button type="button" class="btn texte" data-suppr-vrac="' + esc(v.id) + '">Supprimer</button></div>' : '') + '</div>').join('') + '</div></section>' : '');
+        // V0.39 (point orange du 24/12) : « Modifier » aussi après l'envoi ; la correction repart au PC, qui met sa pensée à jour.
+        '<div class="rang"><button type="button" class="btn texte" data-modif-vrac="' + esc(v.id) + '">✏️ Modifier</button>' + (v.etat === 'a-envoyer' && !v.modifieLe ? '<button type="button" class="btn texte" data-suppr-vrac="' + esc(v.id) + '">Supprimer</button>' : '') + (v.modifieLe ? '<span class="sous">modifiée</span>' : '') + '</div></div>').join('') + '</div></section>' : '');
   };
   LIENS.vrac = (z) => {
     const ta = $('#vrac', z);
@@ -642,8 +660,13 @@
       const m = e.target.closest('[data-modif-vrac]'); const s = e.target.closest('[data-suppr-vrac]');
       if (m) {
         const v = E.vrac.find((x) => x.id === m.dataset.modifVrac); if (!v) return;
-        const fe = feuille('Modifier', '<textarea class="grand" rows="8" data-t>' + esc(v.texte) + '</textarea><button type="button" class="btn primaire large" data-ok>Enregistrer</button>');
-        fe.corps.querySelector('[data-ok]').addEventListener('click', () => { const t = fe.corps.querySelector('[data-t]').value.trim(); if (t) { v.texte = t; sauver(); } fe.fermer(); rendre(); });
+        const dejaParti = v.etat !== 'a-envoyer' || !!v.modifieLe;
+        const fe = feuille('Modifier', (dejaParti ? '<p class="sous">Cette pensée est déjà partie au PC : ta correction repartira toute seule, et le PC mettra sa pensée à jour (l’ancien texte reste dans Ma mémoire).</p>' : '') + '<textarea class="grand" rows="8" data-t>' + esc(v.texte) + '</textarea><button type="button" class="btn primaire large" data-ok>Enregistrer</button>');
+        fe.corps.querySelector('[data-ok]').addEventListener('click', () => {
+          const t = fe.corps.querySelector('[data-t]').value.trim().slice(0, 20000);
+          if (t && t !== v.texte) { v.texte = t; if (dejaParti) { v.modifieLe = U.maintenant(); v.etat = 'a-envoyer'; } sauver(); toast(dejaParti ? 'Modifiée ✓ La correction part vers le PC.' : 'Modifiée ✓'); }
+          fe.fermer(); rendre();
+        });
       }
       if (s && await confirmer('Supprimer cette pensée ?', 'Supprimer')) { E.vrac = E.vrac.filter((x) => x.id !== s.dataset.supprVrac); sauver(); rendre(); }
     });
@@ -803,8 +826,8 @@
       if (!lu.ok) { toast(lu.erreur); return; }
       const fu = T.fusionner(E.taches, lu.taches); E.taches = fu.taches;
       let ranges = 0;
-      const marquer = (liste, ids) => liste.forEach((x) => { if (ids.includes(x.id) && x.etat !== 'range') { x.etat = 'range'; ranges++; } });
-      marquer(E.vrac, lu.recus.vrac); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points); allegerPoints();
+      const marquer = (liste, ids, modifs) => liste.forEach((x) => { if (ids.includes(x.id) && x.etat !== 'range' && (!x.modifieLe || !modifs || modifs[x.id] === x.modifieLe)) { x.etat = 'range'; ranges++; } });   // V0.39 : une pensée corrigée n'est « rangée » que quand le PC a sa correction
+      marquer(E.vrac, lu.recus.vrac, lu.recus.vracModifs || {}); marquer(E.chantiers, lu.recus.chantiers); marquer(E.points, lu.recus.points); allegerPoints();
       E.derniereEntree = U.maintenant(); sauver(); rendre();
       toast('Reçu du PC ✓ ' + (fu.ajoutees + fu.misesAJour) + ' tâche(s) mise(s) à jour, ' + ranges + ' élément(s) bien rangé(s) sur le PC.');
     });
